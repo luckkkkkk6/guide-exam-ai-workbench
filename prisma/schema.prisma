@@ -1,0 +1,335 @@
+// Prisma Schema - 全国导游资格考试 AI 智能备考工作台
+// 数据库：SQLite（MVP，后续可平滑迁移 PostgreSQL）
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ============ 基础常量模型 ============
+
+/// 用户
+model User {
+  id           String   @id @default(cuid())
+  name         String?
+  email        String?  @unique
+  avatar       String?
+  examDate     DateTime?  // 用户设置的考试日期
+  dailyMinutes Int      @default(120)  // 每日学习时长（分钟）
+  basis        String   @default("medium")  // 当前基础：beginner/medium/advanced
+  createdAt    DateTime @default(now())
+
+  // 关联
+  progress     LearningProgress[]
+  tasks        DailyTask[]
+  questionLogs QuestionLog[]
+  wrongQuestions WrongQuestion[]
+  favorites    Favorite[]
+  notes        UserNote[]
+  plans        StudyPlan[]
+  interviews   InterviewSession[]
+  chatLogs     ChatLog[]
+}
+
+/// 教材
+model Textbook {
+  id        String   @id @default(cuid())
+  code      String   @unique  // law / business / national / local
+  name      String            // 法律法规 / 导游业务 / 全国导游基础知识 / 地方导游基础知识
+  cover     String?
+  order     Int      @default(0)
+  createdAt DateTime @default(now())
+
+  subjects  Subject[]
+  chapters  Chapter[]
+  files     UploadFile[]  @relation("TextbookFiles")
+}
+
+/// 科目（一本教材可含多个科目，便于扩展）
+model Subject {
+  id         String   @id @default(cuid())
+  textbookId String
+  textbook   Textbook @relation(fields: [textbookId], references: [id], onDelete: Cascade)
+  name       String
+  order      Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  chapters   Chapter[]
+}
+
+/// 章节
+model Chapter {
+  id         String   @id @default(cuid())
+  textbookId String
+  textbook   Textbook @relation(fields: [textbookId], references: [id], onDelete: Cascade)
+  subjectId  String?
+  subject    Subject? @relation(fields: [subjectId], references: [id], onDelete: SetNull)
+  number     String            // "第一章" 或 "1"
+  title      String            // 章节标题
+  summary    String?           // 章节简介
+  order      Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  sections     Section[]
+  knowledgePoints KnowledgePoint[]
+  questions     Question[]
+  mindmaps      Mindmap[]
+  progress      LearningProgress[]
+}
+
+/// 小节
+model Section {
+  id         String   @id @default(cuid())
+  chapterId  String
+  chapter    Chapter  @relation(fields: [chapterId], references: [id], onDelete: Cascade)
+  title      String
+  content    String?   // 正文 Markdown
+  order      Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  knowledgePoints KnowledgePoint[]
+}
+
+/// 知识点
+model KnowledgePoint {
+  id         String   @id @default(cuid())
+  chapterId  String
+  chapter    Chapter  @relation(fields: [chapterId], references: [id], onDelete: Cascade)
+  sectionId  String?
+  section    Section? @relation(fields: [sectionId], references: [id], onDelete: SetNull)
+  title      String
+  content    String?   // 核心知识点描述
+  importance Int      @default(3)  // 1-5 星
+  keywords   String?  // JSON 数组
+  highFreq   Boolean  @default(false)  // 高频考点
+  easyError  Boolean  @default(false)  // 易错点
+  digitalFacts String?  // 数字类考点（JSON）
+  aiSummary  String?   // AI 生成的总结
+  aiMemo     String?   // AI 记忆口诀 / 联想
+  createdAt  DateTime @default(now())
+
+  questions Question[]
+  wrongRefs WrongQuestion[]
+}
+
+// ============ 题库与练习 ============
+
+/// 题目
+model Question {
+  id         String   @id @default(cuid())
+  chapterId  String?
+  chapter    Chapter? @relation(fields: [chapterId], references: [id], onDelete: SetNull)
+  type       String   @default("single")  // single/multiple/judge/fill
+  stem       String    // 题干
+  options    String    // JSON 数组 [{label, text}]
+  answer     String    // 正确答案（label 数组）
+  analysis   String?   // 解析
+  source     String   @default("manual")  // manual/ocr/file/ai
+  difficulty Int      @default(2)  // 1-5
+  createdAt  DateTime @default(now())
+
+  knowledgePoints KnowledgePoint[]
+  logs       QuestionLog[]
+  favorites  Favorite[]
+  wrongs     WrongQuestion[]
+}
+
+/// 用户答题记录（每次答题）
+model QuestionLog {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  questionId  String
+  question    Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  userAnswer  String    // 用户作答（label 数组）
+  isCorrect   Boolean
+  costSeconds Int      @default(0)
+  mode        String   @default("practice")  // practice/exam/random
+  createdAt   DateTime @default(now())
+}
+
+/// 错题
+model WrongQuestion {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  questionId   String
+  question     Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  wrongTimes   Int      @default(1)
+  lastWrongAt  DateTime @default(now())
+  reason       String?  // AI 分析的错误原因
+  pointId      String?
+  point        KnowledgePoint? @relation(fields: [pointId], references: [id], onDelete: SetNull)
+  resolved     Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  @@unique([userId, questionId])
+}
+
+/// 收藏
+model Favorite {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  questionId  String
+  question    Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  note        String?
+  createdAt   DateTime @default(now())
+
+  @@unique([userId, questionId])
+}
+
+// ============ 学习计划与进度 ============
+
+/// 学习计划（90/60/30天）
+model StudyPlan {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type       String   @default("90")  // 90/60/30
+  startDate  DateTime
+  endDate    DateTime
+  totalDays  Int
+  dailyMinutes Int
+  content    String    // AI 生成的计划 JSON
+  createdAt  DateTime @default(now())
+
+  tasks      DailyTask[]
+}
+
+/// 每日任务
+model DailyTask {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  planId     String?
+  plan       StudyPlan? @relation(fields: [planId], references: [id], onDelete: SetNull)
+  date       DateTime  @default(now())
+  title      String
+  type       String   @default("study")  // study/practice/memo/interview
+  done       Boolean  @default(false)
+  order      Int      @default(0)
+  createdAt  DateTime @default(now())
+}
+
+/// 学习进度（章节级别）
+model LearningProgress {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  chapterId  String
+  chapter    Chapter  @relation(fields: [chapterId], references: [id], onDelete: Cascade)
+  status     String   @default("not_started")  // not_started/studying/done
+  percent    Int      @default(0)
+  studyMinutes Int     @default(0)
+  updatedAt  DateTime @default(now())
+
+  @@unique([userId, chapterId])
+}
+
+/// 思维导图
+model Mindmap {
+  id         String   @id @default(cuid())
+  chapterId  String
+  chapter    Chapter  @relation(fields: [chapterId], references: [id], onDelete: Cascade)
+  title      String
+  structure  String    // JSON 树形结构
+  imageUrl   String?
+  createdAt  DateTime @default(now())
+}
+
+// ============ 面试训练 ============
+
+/// 导游词库
+model GuideScript {
+  id         String   @id @default(cuid())
+  region     String             // 地区，如 北京/陕西
+  scenicSpot String             // 景点名称
+  content    String    // 标准导游词
+  keypoints  String?   // 背诵重点
+  structure  String?   // 讲解结构
+  history    String?   // 历史背景
+  createdAt  DateTime @default(now())
+
+  interviews InterviewSession[]
+}
+
+/// AI 模拟面试会话
+model InterviewSession {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scriptId   String?
+  script     GuideScript? @relation(fields: [scriptId], references: [id], onDelete: SetNull)
+  status     String   @default("ongoing")  // ongoing/finished
+  scoreContent Int    @default(0)
+  scoreExpression Int @default(0)
+  scoreFluency Int    @default(0)
+  scoreProfessional Int @default(0)
+  feedback   String?   // AI 改进建议
+  createdAt  DateTime @default(now())
+
+  messages   ChatLog[]
+}
+
+// ============ AI 助手与笔记 ============
+
+/// AI 学习助手对话
+model ChatLog {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  interviewId String?
+  interview  InterviewSession? @relation(fields: [interviewId], references: [id], onDelete: Cascade)
+  role       String   @default("user")  // user/assistant
+  content    String   
+  createdAt  DateTime @default(now())
+}
+
+/// 用户个人笔记
+model UserNote {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title      String
+  content    String   
+  originFile String?
+  priority   Int      @default(2)  // 1-3，个人笔记优先级
+  parsed     Boolean  @default(false)  // AI 是否已解析
+  cards      String?   // AI 生成的知识卡片 JSON
+  createdAt  DateTime @default(now())
+}
+
+// ============ 内容管理 ============
+
+/// 上传文件
+model UploadFile {
+  id         String   @id @default(cuid())
+  textbookId String?
+  textbook   Textbook? @relation("TextbookFiles", fields: [textbookId], references: [id], onDelete: SetNull)
+  name       String
+  path       String
+  mime       String
+  size       Int
+  purpose    String   @default("material")  // material/question/note/script
+  parseStatus String  @default("pending")  // pending/processing/done/failed
+  parseResult String?  // AI 解析结果摘要
+  createdAt  DateTime @default(now())
+}
+
+/// 内容审核（管理员编辑/发布）
+model ContentReview {
+  id         String   @id @default(cuid())
+  targetType  String  // chapter/knowledgePoint/question/analysis
+  targetId    String
+  field       String
+  oldValue    String? 
+  newValue    String? 
+  status      String  @default("pending")  // pending/approved/rejected
+  reviewer    String?
+  createdAt   DateTime @default(now())
+}
